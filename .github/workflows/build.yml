@@ -24,21 +24,30 @@ jobs:
 
       - name: Tests unitaires (simulateur)
         continue-on-error: true
+        timeout-minutes: 8
         run: |
           set -o pipefail
-          SIM=$(xcrun simctl list devices available | grep -E "iPhone" | head -1 | sed -E 's/^ *(.*) \(([0-9A-F-]{36})\).*/\2/')
-          echo "Simulateur: $SIM"
-          xcodebuild test -project Lumen.xcodeproj -scheme Lumen \
-            -destination "id=$SIM" \
-            CODE_SIGNING_ALLOWED=NO 2>&1 | tee test.log | tail -n 60
+          LINE=$(xcrun simctl list devices available iPhone | grep -E "\([0-9A-F-]{36}\)" | head -1)
+          SIM=$(echo "$LINE" | sed -E 's/^ *(.*) \(([0-9A-F-]{36})\).*/\2/')
+          echo "Simulateur choisi : $LINE"
+          echo "Démarrage du simulateur ($SIM)..."
+          xcrun simctl boot "$SIM" || true
+          xcrun simctl bootstatus "$SIM" -b
+          echo "Compilation et lancement des tests..."
+          NSUnbufferedIO=YES xcodebuild test -project Lumen.xcodeproj -scheme Lumen \
+            -destination "platform=iOS Simulator,id=$SIM" \
+            -parallel-testing-enabled NO \
+            -maximum-concurrent-test-simulator-destinations 1 \
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee test.log
 
       - name: Compiler (Release, non signé) et créer l'IPA
         run: |
           set -o pipefail
-          xcodebuild archive -project Lumen.xcodeproj -scheme Lumen \
+          echo "Archivage Release (non signé)..."
+          NSUnbufferedIO=YES xcodebuild archive -project Lumen.xcodeproj -scheme Lumen \
             -configuration Release -destination "generic/platform=iOS" \
             -archivePath "$PWD/build/Lumen.xcarchive" \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" 2>&1 | tee build.log | tail -n 60
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" 2>&1 | tee build.log
           mkdir -p Payload
           cp -R build/Lumen.xcarchive/Products/Applications/Lumen.app Payload/
           zip -qr Lumen-unsigned.ipa Payload
