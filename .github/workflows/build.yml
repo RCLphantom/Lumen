@@ -1,0 +1,59 @@
+name: Build LUMEN
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Versions
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: Installer XcodeGen
+        run: brew install xcodegen
+
+      - name: Générer le projet Xcode
+        run: xcodegen generate
+
+      - name: Tests unitaires (simulateur)
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          SIM=$(xcrun simctl list devices available | grep -E "iPhone" | head -1 | sed -E 's/^ *(.*) \(([0-9A-F-]{36})\).*/\2/')
+          echo "Simulateur: $SIM"
+          xcodebuild test -project Lumen.xcodeproj -scheme Lumen \
+            -destination "id=$SIM" \
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee test.log | tail -n 60
+
+      - name: Compiler (Release, non signé) et créer l'IPA
+        run: |
+          set -o pipefail
+          xcodebuild archive -project Lumen.xcodeproj -scheme Lumen \
+            -configuration Release -destination "generic/platform=iOS" \
+            -archivePath "$PWD/build/Lumen.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" 2>&1 | tee build.log | tail -n 60
+          mkdir -p Payload
+          cp -R build/Lumen.xcarchive/Products/Applications/Lumen.app Payload/
+          zip -qr Lumen-unsigned.ipa Payload
+
+      - name: Publier l'IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Lumen-unsigned-ipa
+          path: Lumen-unsigned.ipa
+
+      - name: Publier les journaux
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs
+          path: |
+            build.log
+            test.log
