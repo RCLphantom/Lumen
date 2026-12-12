@@ -27,6 +27,10 @@ struct CameraScreen: View {
                 ProPanel()
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             } else {
+                if camera.frameState.mode.isActive {
+                    FrameControlBar()
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
                 LensRow()
                     .transition(.opacity)
             }
@@ -35,6 +39,7 @@ struct CameraScreen: View {
         }
         .background(Theme.background.ignoresSafeArea())
         .animation(.easeInOut(duration: 0.22), value: showPro)
+        .animation(.easeInOut(duration: 0.20), value: camera.frameState.mode)
         .onChange(of: camera.mode) { _, mode in
             if mode == .pro { withAnimation { showPro = true } }
         }
@@ -115,6 +120,15 @@ private struct Viewfinder: View {
             AnalysisOverlays(live: camera.live)
             if settings.showLevel { LevelOverlay(level: camera.level) }
             FocusSquare()
+            SmartFrameOverlay(camera: camera)
+
+            if camera.isInterrupted {
+                Text("CAMÉRA EN PAUSE")
+                    .font(Theme.font(11, .semibold))
+                    .foregroundStyle(Theme.textPrimary)
+                    .padding(.horizontal, 12).padding(.vertical, 6)
+                    .background(.black.opacity(0.65), in: Capsule())
+            }
 
             if let n = camera.countdown {
                 Text("\(n)")
@@ -339,13 +353,80 @@ private struct LevelOverlay: View {
     }
 }
 
-// MARK: - Objectifs, modes, déclencheur
+// MARK: - Objectifs, LUMEN FRAME, modes, déclencheur
+
+private struct FrameControlBar: View {
+    @EnvironmentObject var camera: CameraManager
+
+    private let activeModes: [LumenFrameMode] = [.auto, .manual, .track]
+
+    var body: some View {
+        let state = camera.frameState
+        HStack(spacing: 6) {
+            HStack(spacing: 4) {
+                ForEach(activeModes) { m in
+                    let selected = state.mode == m
+                    Button { camera.setLumenFrameMode(m) } label: {
+                        HStack(spacing: 3) {
+                            if m == .track && state.mode == .track && state.status.isActivelyTracking {
+                                Circle()
+                                    .fill(selected ? Color.black : Color.green)
+                                    .frame(width: 5, height: 5)
+                            }
+                            Text(m.rawValue)
+                                .font(Theme.font(10, .bold))
+                                .tracking(0.5)
+                        }
+                        .foregroundStyle(selected ? Color.black : Theme.textPrimary)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(Capsule().fill(selected ? Theme.accent : Color.clear))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(3)
+            .background(Capsule().fill(Theme.surface))
+
+            Spacer(minLength: 4)
+
+            Button { camera.toggleLumenFrameLock() } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: state.isLocked ? "lock.fill" : "lock.open")
+                        .font(.system(size: 10, weight: .semibold))
+                    Text(state.isLocked ? "UNLOCK" : "LOCK")
+                        .font(Theme.font(10, .bold))
+                        .tracking(0.6)
+                }
+                .foregroundStyle(state.isLocked ? Color.black : Theme.accent)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(state.isLocked ? Theme.accent : Theme.surface))
+                .overlay(Capsule().stroke(Theme.accent.opacity(state.isLocked ? 0 : 0.7), lineWidth: 0.9))
+            }
+            .buttonStyle(.plain)
+
+            Button { camera.disableLumenFrame() } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Theme.textSecondary)
+                    .frame(width: 28, height: 28)
+                    .background(Circle().fill(Theme.surface))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Désactiver LUMEN FRAME")
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 38)
+    }
+}
 
 private struct LensRow: View {
     @EnvironmentObject var camera: CameraManager
 
     var body: some View {
         let activeID = camera.lenses.min(by: { abs(camera.displayZoom(for: $0) - camera.zoomDisplay) < abs(camera.displayZoom(for: $1) - camera.zoomDisplay) })?.id
+        let frameActive = camera.frameState.mode.isActive
         HStack(spacing: 10) {
             ForEach(camera.lenses) { lens in
                 let active = lens.id == activeID
@@ -359,9 +440,26 @@ private struct LensRow: View {
                 }
                 .buttonStyle(.plain)
             }
+
+            Button { camera.toggleLumenFrame() } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "viewfinder")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text("FRAME")
+                        .font(Theme.font(10, .bold))
+                        .tracking(0.6)
+                }
+                .foregroundStyle(frameActive ? Color.black : Theme.textPrimary)
+                .padding(.horizontal, 10)
+                .frame(height: 34)
+                .background(Capsule().fill(frameActive ? Theme.accent : Theme.surfaceHigh.opacity(0.8)))
+                .overlay(Capsule().stroke(frameActive ? Theme.accent : Color.white.opacity(0.18), lineWidth: 0.8))
+            }
+            .buttonStyle(.plain)
         }
         .frame(height: 50)
         .animation(.easeInOut(duration: 0.2), value: camera.zoomDisplay)
+        .animation(.easeInOut(duration: 0.2), value: frameActive)
     }
 }
 

@@ -56,6 +56,10 @@ struct SceneAnalysis: Equatable {
     var luma = LumaStats()
     /// Visages, rectangles normalisés, origine en haut à gauche.
     var faces: [CGRect] = []
+    /// Silhouettes humaines détectées, origine en haut à gauche.
+    var humans: [CGRect] = []
+    /// Zones saillantes détectées par Vision, origine en haut à gauche.
+    var salientRects: [CGRect] = []
     var personCount = 0
     /// Étiquettes (anglais, issues de Vision) ayant une confiance suffisante.
     var labels: [String] = []
@@ -63,6 +67,29 @@ struct SceneAnalysis: Equatable {
     var horizonDegrees: Double?
     /// Sujet principal (visage ou saillance), normalisé, origine en haut à gauche.
     var subjectRect: CGRect?
+    /// Nature du sujet principal.
+    var subjectKind: SubjectKind?
+    /// Dimensions de la trame vidéo analysée (pixels).
+    var frameSize: CGSize = .zero
+
+    /// Candidats consolidés pour LUMEN FRAME (sans réexécuter Vision).
+    var subjectCandidates: [SubjectCandidate] {
+        var result: [SubjectCandidate] = []
+        result.reserveCapacity(faces.count + humans.count + salientRects.count)
+        for f in faces {
+            result.append(SubjectCandidate(rect: f, kind: .face, confidence: 0.95))
+        }
+        for h in humans {
+            result.append(SubjectCandidate(rect: h, kind: .human, confidence: 0.85))
+        }
+        for s in salientRects {
+            result.append(SubjectCandidate(rect: s, kind: .salient, confidence: 0.75))
+        }
+        if result.isEmpty, let subj = subjectRect {
+            result.append(SubjectCandidate(rect: subj, kind: subjectKind ?? .salient, confidence: 0.7))
+        }
+        return result
+    }
 }
 
 enum TipCategory: String {

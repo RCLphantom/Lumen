@@ -22,10 +22,11 @@ struct AnalysisOptions {
     var peaking = false
     var zebra = false
     var ai = true
+    var smartFrame = false
 }
 
 /// Analyse les images du viseur (~8 fois par seconde) : histogramme, surexposition,
-/// focus peaking et assistant IA (~1 fois par seconde).
+/// focus peaking, assistant IA (~1 fois par seconde) et suivi sujet LUMEN FRAME (~8 Hz si actif).
 final class FrameAnalyzer {
     let live: LiveAnalysis
     private let assistant = AIPhotoAssistant()
@@ -39,6 +40,8 @@ final class FrameAnalyzer {
 
     var deviceReadout: (() -> (iso: Float, shutter: Double)?)?
     var levelProvider: (() -> (roll: Double?, pitch: Double?)?)?
+    var trackSeedProvider: (() -> CGRect?)?
+    var subjectObserver: ((SubjectFrameObservation) -> Void)?
 
     init(live: LiveAnalysis) {
         self.live = live
@@ -49,40 +52,59 @@ final class FrameAnalyzer {
         set { lock.lock(); storedOptions = newValue; lock.unlock() }
     }
 
+    func resetObjectTracker() {
+        assistant.resetObjectTracker()
+    }
+
     func process(_ buffer: CVPixelBuffer) {
         let now = CACurrentMediaTime()
         guard now - lastTick >= 0.125 else { return }
         lastTick = now
         let opts = options
 
-        let image = CIImage(cvPixelBuffer: buffer)
-        let extent = image.extent
-        guard extent.width > 0, extent.height > 0 else { return }
+        let needLuma = opts.histogram || opts.zebra || (opts.ai && now - lastAI >= 1.0)
+        let needOverlay = opts.peaking || opts.zebra
+        guard needLuma || needOverlay || opts.smartFrame || !opts.ai else { return }
 
-        // Statistiques de lumière sur une miniature.
-        let w = 96
-        let h = max(1, Int((Double(w) * Double(extent.height / extent.width)).rounded()))
-        let small = image.transformed(by: CGAffineTransform(scaleX: CGFloat(w) / extent.width, y: CGFloat(h) / extent.height))
-        var pixels = [UInt8](repeating: 0, count: w * h * 4)
-        SharedCI.context.render(small, toBitmap: &pixels, rowBytes: w * 4,
-                                bounds: CGRect(x: 0, y: 0, width: w, height: h),
-                                format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
-        let stats = LumaStats.compute(rgba: pixels, width: w, height: h)
+        var stats = LumaStats()
+        var peaking: CGImage?
+        var zebra: CGImage?
 
-        let peaking = opts.peaking ? Self.makePeaking(image) : nil
-        let zebra = opts.zebra ? Self.makeZebra(image) : nil
-        let readout = deviceReadout?()
+        if needLuma || needOverlay {
+            let image = CIImage(cvPixelBuffer: buffer)
+            let extent = image.extent
+            guard extent.width > 0, extent.height > 0 else { return }
 
-        DispatchQueue.main.async { [live] in
-            if opts.histogram || opts.zebra {
-                live.histogram = stats.histogram
-                live.clippedFraction = stats.clipped
+            if needLuma {
+                // Statistiques de lumière sur une miniature.
+                let w = 96
+                let h = max(1, Int((Double(w) * Double(extent.height / extent.width)).rounded()))
+                let small = image.transformed(by: CGAffineTransform(scaleX: CGFloat(w) / extent.width, y: CGFloat(h) / extent.height))
+                var pixels = [UInt8](repeating: 0, count: w * h * 4)
+                SharedCI.context.render(small, toBitmap: &pixels, rowBytes: w * 4,
+                                        bounds: CGRect(x: 0, y: 0, width: w, height: h),
+                                        format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+                stats = LumaStats.compute(rgba: pixels, width: w, height: h)
             }
-            if peaking != nil || live.peakingImage != nil { live.peakingImage = peaking }
-            if zebra != nil || live.zebraImage != nil { live.zebraImage = zebra }
-            if let r = readout, opts.histogram || opts.peaking || opts.zebra {
-                live.iso = r.iso
-                live.shutterSeconds = r.shutter
+
+            peaking = opts.peaking ? Self.makePeaking(image) : nil
+            zebra = opts.zebra ? Self.makeZebra(image) : nil
+        }
+
+        let readout = (opts.histogram || opts.peaking || opts.zebra) ? deviceReadout?() : nil
+
+        if opts.histogram || opts.zebra || opts.peaking || live.peakingImage != nil || live.zebraImage != nil {
+            DispatchQueue.main.async { [live] in
+                if opts.histogram || opts.zebra {
+                    live.histogram = stats.histogram
+                    live.clippedFraction = stats.clipped
+                }
+                if peaking != nil || live.peakingImage != nil { live.peakingImage = peaking }
+                if zebra != nil || live.zebraImage != nil { live.zebraImage = zebra }
+                if let r = readout, opts.histogram || opts.peaking || opts.zebra {
+                    live.iso = r.iso
+                    live.shutterSeconds = r.shutter
+                }
             }
         }
 
@@ -90,13 +112,29 @@ final class FrameAnalyzer {
             lastAI = now
             assistant.analyze(pixelBuffer: buffer, luma: stats) { [weak self] scene in
                 self?.publish(scene)
+                if opts.smartFrame {
+                    let obs = SubjectFrameObservation(
+                        candidates: scene.subjectCandidates,
+                        imageSize: scene.frameSize,
+                        timestamp: now
+                    )
+                    self?.subjectObserver?(obs)
+                }
             }
-        } else if !opts.ai {
-            DispatchQueue.main.async { [live] in
-                if live.displayedTip != nil || live.refinedTip != nil {
-                    live.displayedTip = nil
-                    live.refinedTip = nil
-                    live.tips = []
+        } else {
+            if !opts.ai {
+                DispatchQueue.main.async { [live] in
+                    if live.displayedTip != nil || live.refinedTip != nil {
+                        live.displayedTip = nil
+                        live.refinedTip = nil
+                        live.tips = []
+                    }
+                }
+            }
+            if opts.smartFrame {
+                let seed = trackSeedProvider?()
+                assistant.detectSubjects(pixelBuffer: buffer, timestamp: now, manualTrackTarget: seed) { [weak self] obs in
+                    self?.subjectObserver?(obs)
                 }
             }
         }

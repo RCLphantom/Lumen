@@ -38,6 +38,7 @@ struct DeviceCapabilities: Equatable {
     var isoRange: ClosedRange<Float> = 25...1600
     var shutterRange: ClosedRange<Double> = (1.0 / 8000.0)...(1.0 / 3.0)
     var biasRange: ClosedRange<Float> = -8...8
+    var zoom = ZoomCapabilities()
 
     // MARK: Modes
 
@@ -100,6 +101,9 @@ struct DeviceCapabilities: Equatable {
             let d = uw.minimumFocusDistance
             c.supportsMacro = d > 0 && d <= 40
         }
+
+        let lensInfo = CameraManager.lensOptions(for: device)
+        c.zoom = ZoomCapabilities.detect(device: device, baseZoomFactor: lensInfo.base, opticalMaxFactor: lensInfo.opticalMax)
         return c
     }
 
