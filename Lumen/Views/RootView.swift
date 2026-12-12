@@ -9,6 +9,10 @@ struct RootView: View {
     @State private var showGallery = false
     @State private var showSettings = false
 
+    private var isRunningTests: Bool {
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    }
+
     var body: some View {
         ZStack {
             CameraScreen(showGallery: $showGallery, showSettings: $showSettings)
@@ -17,6 +21,7 @@ struct RootView: View {
             }
         }
         .task {
+            guard !isRunningTests else { return }
             camera.attach(settings: settings)
             await camera.start()
             if library.authorization == .notDetermined {
@@ -24,6 +29,7 @@ struct RootView: View {
             }
         }
         .onChange(of: scenePhase) { _, phase in
+            guard !isRunningTests else { return }
             if phase == .active {
                 Task { await camera.start() }
             } else if phase == .background {
