@@ -390,6 +390,18 @@ private struct FrameControlBar: View {
 
             Spacer(minLength: 4)
 
+            if state.isLocked {
+                Button { camera.resetLumenFrameZoom() } label: {
+                    Image(systemName: "arrow.counterclockwise")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(Color.black)
+                        .frame(width: 28, height: 28)
+                        .background(Circle().fill(Theme.accent))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Réinitialiser le zoom LUMEN FRAME")
+            }
+
             Button { camera.toggleLumenFrameLock() } label: {
                 HStack(spacing: 4) {
                     Image(systemName: state.isLocked ? "lock.fill" : "lock.open")

@@ -43,6 +43,7 @@ final class CameraManager: NSObject, ObservableObject {
     private let frameEngine = LumenFrameEngine()
     private let frameSeedLock = NSLock()
     private var cachedTrackSeedRect: CGRect?
+    private var preLockZoomDisplay: CGFloat?
 
     weak var settings: AppSettings?
     private var settingsCancellable: AnyCancellable?
@@ -561,10 +562,42 @@ final class CameraManager: NSObject, ObservableObject {
 
     func disableLumenFrame() {
         Haptics.tap()
+        preLockZoomDisplay = nil
         frameState = frameEngine.disableImmediately()
         analyzer.resetObjectTracker()
         syncTrackSeedCache()
         syncAnalysis()
+    }
+
+    /// Verrouille le cadre actuel et déclenche l'Auto Zoom (utilisé par LOCK et au relâchement du redimensionnement).
+    func lockLumenFrame() {
+        guard frameState.mode.isActive, !frameState.isLocked else { return }
+        Haptics.shutter()
+        preLockZoomDisplay = zoomDisplay
+        let result = frameEngine.lockCurrentFrame(timestamp: CACurrentMediaTime())
+        frameState = result.state
+        syncTrackSeedCache()
+        syncAnalysis()
+        if let cmd = result.zoomCommand {
+            setZoom(display: cmd.targetDisplayZoom, animated: cmd.animated)
+            if cmd.wasClamped {
+                toast("Zoom limité aux capacités de l'appareil (\(Self.formatZoom(cmd.targetDisplayZoom))×).")
+            }
+        }
+    }
+
+    /// Réinitialise le zoom vers la valeur avant verrouillage et déverrouille le cadre.
+    func resetLumenFrameZoom() {
+        guard frameState.mode.isActive else { return }
+        Haptics.tap()
+        let restoreZoom = preLockZoomDisplay
+        preLockZoomDisplay = nil
+        frameState = frameEngine.unlockFrame()
+        syncTrackSeedCache()
+        syncAnalysis()
+        if let restoreZoom {
+            setZoom(display: restoreZoom, animated: true)
+        }
     }
 
     func toggleLumenFrameLock() {
@@ -575,17 +608,7 @@ final class CameraManager: NSObject, ObservableObject {
             syncTrackSeedCache()
             syncAnalysis()
         } else {
-            Haptics.shutter()
-            let result = frameEngine.lockCurrentFrame(timestamp: CACurrentMediaTime())
-            frameState = result.state
-            syncTrackSeedCache()
-            syncAnalysis()
-            if let cmd = result.zoomCommand {
-                setZoom(display: cmd.targetDisplayZoom, animated: cmd.animated)
-                if cmd.wasClamped {
-                    toast("Zoom limité aux capacités de l'appareil (\(Self.formatZoom(cmd.targetDisplayZoom))×).")
-                }
-            }
+            lockLumenFrame()
         }
     }
 

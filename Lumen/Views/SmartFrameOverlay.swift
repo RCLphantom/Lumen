@@ -8,6 +8,7 @@ struct SmartFrameOverlay: View {
 
     @State private var dragStartNormRect: CGRect?
     @State private var isDraggingFrame = false
+    @State private var isSizingFrame = false
     @State private var pulseOpacity: Double = 1.0
 
     private enum Corner {
@@ -28,6 +29,7 @@ struct SmartFrameOverlay: View {
                             DragGesture(minimumDistance: 14)
                                 .onChanged { value in
                                     isDraggingFrame = true
+                                    isSizingFrame = true
                                     let p1 = value.startLocation
                                     let p2 = value.location
                                     let rawPoints = CGRect(
@@ -41,6 +43,8 @@ struct SmartFrameOverlay: View {
                                 }
                                 .onEnded { _ in
                                     isDraggingFrame = false
+                                    isSizingFrame = false
+                                    camera.lockLumenFrame()
                                 }
                         )
                 }
@@ -48,6 +52,21 @@ struct SmartFrameOverlay: View {
                 if state.mode.isActive, let normRect = state.viewfinderRect {
                     let ptRect = LumenFrameGeometry.viewfinderNormalizedToPoints(normRect, viewSize: viewSize)
                     frameBox(state: state, normRect: normRect, ptRect: ptRect, viewSize: viewSize)
+                }
+
+                if state.mode.isActive && !state.isLocked && state.mode != .track {
+                    VStack {
+                        Spacer()
+                        Text("Ajuste le cadre · verrouille au relâchement")
+                            .font(Theme.font(11, .medium))
+                            .foregroundStyle(Theme.textPrimary.opacity(0.9))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(.black.opacity(0.55), in: Capsule())
+                            .padding(.bottom, 8)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .allowsHitTesting(false)
                 }
             }
             .onAppear {
@@ -73,8 +92,9 @@ struct SmartFrameOverlay: View {
     @ViewBuilder
     private func frameBox(state: LumenFrameState, normRect: CGRect, ptRect: CGRect, viewSize: CGSize) -> some View {
         let isSearching = state.status == .searching
+        let lineWidth: CGFloat = isSizingFrame ? 2.5 : (state.isLocked ? 1.4 : 1.7)
         let strokeStyle = StrokeStyle(
-            lineWidth: state.isLocked ? 2.0 : 1.6,
+            lineWidth: lineWidth,
             lineCap: .round,
             lineJoin: .round,
             dash: isSearching ? [6, 5] : []
@@ -175,11 +195,19 @@ struct SmartFrameOverlay: View {
 
     private func cornerHandle(_ corner: Corner, normRect: CGRect, ptRect: CGRect, viewSize: CGSize) -> some View {
         ZStack {
-            // Zone tactile généreuse (32x32) autour d'un coin fin et discret.
-            Color.clear.frame(width: 32, height: 32)
-            CornerBracket(corner: corner)
-                .stroke(Theme.accent, style: StrokeStyle(lineWidth: 2.6, lineCap: .round, lineJoin: .round))
-                .frame(width: 14, height: 14)
+            // Zone tactile généreuse (34x34) autour d'un coin fin et discret.
+            Color.clear.frame(width: 34, height: 34)
+            if corner == .bottomRight {
+                Circle()
+                    .fill(Theme.accent)
+                    .frame(width: isSizingFrame ? 14 : 11, height: isSizingFrame ? 14 : 11)
+                    .overlay(Circle().stroke(Color.black.opacity(0.6), lineWidth: 1))
+                    .shadow(color: .black.opacity(0.45), radius: 2, x: 0, y: 1)
+            } else {
+                CornerBracket(corner: corner)
+                    .stroke(Theme.accent, style: StrokeStyle(lineWidth: 2.6, lineCap: .round, lineJoin: .round))
+                    .frame(width: 14, height: 14)
+            }
         }
         .contentShape(Rectangle())
         .gesture(
@@ -189,6 +217,7 @@ struct SmartFrameOverlay: View {
                         dragStartNormRect = normRect
                     }
                     isDraggingFrame = true
+                    isSizingFrame = true
                     guard let start = dragStartNormRect, viewSize.width > 0, viewSize.height > 0 else { return }
                     let dx = value.translation.width / viewSize.width
                     let dy = value.translation.height / viewSize.height
@@ -196,8 +225,13 @@ struct SmartFrameOverlay: View {
                     camera.updateSmartFrameRect(resized)
                 }
                 .onEnded { _ in
+                    let shouldAutoLock = camera.frameState.mode == .manual || camera.frameState.mode == .auto
                     dragStartNormRect = nil
                     isDraggingFrame = false
+                    isSizingFrame = false
+                    if shouldAutoLock {
+                        camera.lockLumenFrame()
+                    }
                 }
         )
     }
