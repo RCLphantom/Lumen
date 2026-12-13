@@ -1,0 +1,75 @@
+# Envoi de LUMEN vers TestFlight (installation depuis Safari via un lien public, sans Sideloadly ni mode développeur).
+# NÉCESSITE un compte Apple Developer payant (99 $/an). Non testé : à lancer à la main une fois les secrets créés.
+# Secrets à créer dans GitHub (Settings > Secrets and variables > Actions) :
+#   ASC_KEY_ID      identifiant de la clé API App Store Connect
+#   ASC_ISSUER_ID   identifiant de l'émetteur (Issuer ID)
+#   ASC_KEY_P8_B64  contenu du fichier AuthKey_XXXX.p8 encodé en base64
+#   APPLE_TEAM_ID   identifiant d'équipe (10 caractères)
+#   BUNDLE_ID       identifiant unique de l'app (ex. com.tonprenom.lumen), créé dans App Store Connect
+name: Envoyer vers TestFlight
+
+on:
+  workflow_dispatch:
+
+jobs:
+  testflight:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Installer XcodeGen
+        run: brew install xcodegen
+
+      - name: Identifiant de l'app
+        run: sed -i '' "s/com.lumen.personal.camera$/${{ secrets.BUNDLE_ID }}/" project.yml
+
+      - name: Générer le projet
+        run: xcodegen generate
+
+      - name: Clé API App Store Connect
+        run: |
+          mkdir -p ~/.appstoreconnect/private_keys
+          echo "${{ secrets.ASC_KEY_P8_B64 }}" | base64 --decode > ~/.appstoreconnect/private_keys/AuthKey_${{ secrets.ASC_KEY_ID }}.p8
+
+      - name: Numéro de build
+        run: sed -i '' "s/CURRENT_PROJECT_VERSION: \"1\"/CURRENT_PROJECT_VERSION: \"${{ github.run_number }}\"/" project.yml && xcodegen generate
+
+      - name: Archiver (signature automatique)
+        run: |
+          set -o pipefail
+          xcodebuild archive -project Lumen.xcodeproj -scheme Lumen -configuration Release \
+            -destination "generic/platform=iOS" -archivePath "$PWD/build/Lumen.xcarchive" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$HOME/.appstoreconnect/private_keys/AuthKey_${{ secrets.ASC_KEY_ID }}.p8" \
+            -authenticationKeyID "${{ secrets.ASC_KEY_ID }}" \
+            -authenticationKeyIssuerID "${{ secrets.ASC_ISSUER_ID }}" \
+            DEVELOPMENT_TEAM="${{ secrets.APPLE_TEAM_ID }}" 2>&1 | tee archive.log | tail -n 40
+
+      - name: Exporter et envoyer à App Store Connect
+        run: |
+          set -o pipefail
+          cat > ExportOptions.plist <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>teamID</key><string>${{ secrets.APPLE_TEAM_ID }}</string>
+            <key>signingStyle</key><string>automatic</string>
+          </dict></plist>
+          PLIST
+          xcodebuild -exportArchive -archivePath "$PWD/build/Lumen.xcarchive" \
+            -exportOptionsPlist ExportOptions.plist -exportPath "$PWD/build/export" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$HOME/.appstoreconnect/private_keys/AuthKey_${{ secrets.ASC_KEY_ID }}.p8" \
+            -authenticationKeyID "${{ secrets.ASC_KEY_ID }}" \
+            -authenticationKeyIssuerID "${{ secrets.ASC_ISSUER_ID }}" 2>&1 | tee export.log | tail -n 40
+
+      - name: Journaux
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: testflight-logs
+          path: |
+            archive.log
+            export.log
