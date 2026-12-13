@@ -46,7 +46,7 @@ final class DeviceCapabilitiesTests: XCTestCase {
 
 final class CaptureAspectTests: XCTestCase {
     func testLandscape169() {
-        let r = CaptureAspect.r169.cropRect(for: CGSize(width: 4000, height: 3000))
+        let r = CaptureAspect.r916.cropRect(for: CGSize(width: 4000, height: 3000))
         XCTAssertEqual(r.width, 4000, accuracy: 0.5)
         XCTAssertEqual(r.height, 2250, accuracy: 0.5)
         XCTAssertEqual(r.minY, 375, accuracy: 0.5)
@@ -60,14 +60,20 @@ final class CaptureAspectTests: XCTestCase {
     }
 
     func testPortrait169() {
-        let r = CaptureAspect.r169.cropRect(for: CGSize(width: 3000, height: 4000))
+        let r = CaptureAspect.r916.cropRect(for: CGSize(width: 3000, height: 4000))
         XCTAssertEqual(r.width, 2250, accuracy: 0.5)
         XCTAssertEqual(r.height, 4000, accuracy: 0.5)
     }
 
+    func testFourFiveCropsHeight() {
+        let r = CaptureAspect.r45.cropRect(for: CGSize(width: 3000, height: 4000))
+        XCTAssertEqual(r.width, 3000, accuracy: 0.5)
+        XCTAssertEqual(r.height, 3750, accuracy: 0.5)
+    }
+
     func testCycle() {
-        XCTAssertEqual(CaptureAspect.r43.next, .r169)
-        XCTAssertEqual(CaptureAspect.r11.next, .r43)
+        XCTAssertEqual(CaptureAspect.r34.next, .r45)
+        XCTAssertEqual(CaptureAspect.r916.next, .r34)
     }
 }
 
@@ -223,5 +229,62 @@ final class FormattingTests: XCTestCase {
         XCTAssertEqual(CameraManager.formatZoom(1), "1")
         XCTAssertEqual(CameraManager.formatZoom(2.0), "2")
         XCTAssertEqual(CameraManager.formatZoom(2.5), "2,5")
+    }
+}
+
+
+final class FramingTests: XCTestCase {
+    func testVisibleRectForTallView() {
+        let v = ViewGeometry.visibleRect(bufferAspect: 0.75, viewAspect: 0.5625)
+        XCTAssertEqual(v.width, 0.75, accuracy: 0.001)
+        XCTAssertEqual(v.minX, 0.125, accuracy: 0.001)
+        XCTAssertEqual(v.height, 1, accuracy: 0.001)
+    }
+
+    func testVisibleRectForSquareView() {
+        let v = ViewGeometry.visibleRect(bufferAspect: 0.75, viewAspect: 1)
+        XCTAssertEqual(v.height, 0.75, accuracy: 0.001)
+        XCTAssertEqual(v.minY, 0.125, accuracy: 0.001)
+    }
+
+    func testBufferViewRoundTrip() {
+        let visible = ViewGeometry.visibleRect(bufferAspect: 0.75, viewAspect: 0.8)
+        let r = CGRect(x: 0.2, y: 0.3, width: 0.4, height: 0.4)
+        let back = ViewGeometry.bufferToView(ViewGeometry.viewToBuffer(r, visible: visible), visible: visible)
+        XCTAssertEqual(back.minX, r.minX, accuracy: 0.0001)
+        XCTAssertEqual(back.height, r.height, accuracy: 0.0001)
+    }
+
+    func testPlannerStaysInsideView() {
+        let f = CompositionPlanner.frame(forSubject: CGRect(x: 0.85, y: 0.8, width: 0.1, height: 0.15))
+        XCTAssertGreaterThanOrEqual(f.minX, 0)
+        XCTAssertLessThanOrEqual(f.maxX, 1.0001)
+        XCTAssertLessThanOrEqual(f.maxY, 1.0001)
+        XCTAssertGreaterThanOrEqual(f.width, 0.3)
+        XCTAssertEqual(f.width, f.height, accuracy: 0.0001)
+    }
+
+    func testAdviceAlignedWhenFrameFillsView() {
+        let a = FramingMath.advice(target: CGRect(x: 0, y: 0, width: 1, height: 1), zoom: 1, maxZoom: 10)
+        XCTAssertTrue(a.aligned)
+    }
+
+    func testAdviceAsksToZoomWhenCentered() {
+        let a = FramingMath.advice(target: CGRect(x: 0.375, y: 0.375, width: 0.25, height: 0.25), zoom: 1, maxZoom: 10)
+        XCTAssertFalse(a.aligned)
+        XCTAssertEqual(a.fitMultiplier, 4, accuracy: 0.001)
+        XCTAssertEqual(a.safeMultiplier, 4, accuracy: 0.001)
+        XCTAssertTrue(a.text.contains("Zoome"))
+    }
+
+    func testAdviceSaysWhereToMove() {
+        let a = FramingMath.advice(target: CGRect(x: 0.6, y: 0.35, width: 0.3, height: 0.3), zoom: 1, maxZoom: 10)
+        XCTAssertTrue(a.text.contains("droite"))
+        XCTAssertLessThan(a.safeMultiplier, a.fitMultiplier)
+    }
+
+    func testAdviceTooFar() {
+        let a = FramingMath.advice(target: CGRect(x: 0.45, y: 0.45, width: 0.1, height: 0.1), zoom: 5, maxZoom: 10)
+        XCTAssertTrue(a.text.contains("Rapproche"))
     }
 }

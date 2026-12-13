@@ -18,18 +18,20 @@ enum CameraMode: String, CaseIterable, Identifiable {
 // MARK: - Formats d'image
 
 enum CaptureAspect: String, CaseIterable, Identifiable {
-    case r43 = "4:3"
-    case r169 = "16:9"
+    case r34 = "3:4"
+    case r45 = "4:5"
     case r11 = "1:1"
+    case r916 = "9:16"
 
     var id: String { rawValue }
 
     /// Rapport largeur / hauteur en orientation portrait.
     var portraitRatio: CGFloat {
         switch self {
-        case .r43: return 3.0 / 4.0
-        case .r169: return 9.0 / 16.0
+        case .r34: return 3.0 / 4.0
+        case .r45: return 4.0 / 5.0
         case .r11: return 1.0
+        case .r916: return 9.0 / 16.0
         }
     }
 

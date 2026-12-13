@@ -160,7 +160,7 @@ final class CodecAndMetadataTests: XCTestCase {
         let img = TestImages.solid(0.4, 0.5, 0.6, width: 80, height: 60)
         let jpeg = try ImageCodec.encode(img, heif: false)
         let photo = CapturedPhoto(data: jpeg.data, isHEIF: false)
-        let out = try PhotoPostProcessor.process(photo, aspect: .r43, portrait: false)
+        let out = try PhotoPostProcessor.process(photo, aspect: .r34, portrait: false)
         XCTAssertEqual(out.data, jpeg.data)
     }
 
@@ -170,5 +170,76 @@ final class CodecAndMetadataTests: XCTestCase {
         let out = try PhotoPostProcessor.process(CapturedPhoto(data: jpeg.data, isHEIF: false), aspect: .r11, portrait: false)
         let decoded = try XCTUnwrap(ImageCodec.decode(out.data))
         XCTAssertEqual(decoded.image.extent.width, decoded.image.extent.height, accuracy: 1)
+    }
+}
+
+
+final class FramesAndCaptionTests: XCTestCase {
+    func testDefaultsHaveNoFrame() {
+        let s = EditSettings()
+        XCTAssertEqual(s.frame, .none)
+        XCTAssertFalse(s.dateStamp)
+        var edited = s; edited.frame = .card
+        XCTAssertFalse(edited.isIdentity)
+    }
+
+    func testCodableKeepsFrame() throws {
+        var s = EditSettings(); s.frame = .paper; s.dateStamp = true; s.halo = 0.3; s.fade = 0.2
+        let decoded = try JSONDecoder().decode(EditSettings.self, from: JSONEncoder().encode(s))
+        XCTAssertEqual(decoded, s)
+    }
+
+    func testCaptionFromExif() {
+        let props: [String: Any] = [
+            kCGImagePropertyTIFFDictionary as String: [kCGImagePropertyTIFFMake as String: "Apple", kCGImagePropertyTIFFModel as String: "iPhone 11"],
+            kCGImagePropertyExifDictionary as String: [
+                kCGImagePropertyExifFocalLenIn35mmFilm as String: 26.0,
+                kCGImagePropertyExifFNumber as String: 1.8,
+                kCGImagePropertyExifExposureTime as String: 0.008,
+                kCGImagePropertyExifISOSpeedRatings as String: [64]
+            ]
+        ]
+        let c = PhotoCaption.from(properties: props)
+        XCTAssertEqual(c.title, "Shot on iPhone 11 Apple")
+        XCTAssertEqual(c.device, "iPhone 11")
+        XCTAssertEqual(c.details, "26mm   f/1.8   1/125s   ISO 64")
+    }
+
+    func testDateStampFormat() throws {
+        let date = try XCTUnwrap(Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 13, hour: 12)))
+        XCTAssertEqual(DateStamp.format(date), "'26  12  13")
+        let props: [String: Any] = [kCGImagePropertyExifDictionary as String: [kCGImagePropertyExifDateTimeOriginal as String: "2026:03:05 10:20:30"]]
+        XCTAssertEqual(DateStamp.text(from: props), "'26  03  05")
+    }
+
+    func testWhiteFrameAddsBorders() {
+        let img = TestImages.solid(0.5, 0.5, 0.5, width: 100, height: 100)
+        let out = FrameRenderer.apply(.white, to: img, caption: PhotoCaption(title: "", device: "", details: ""))
+        XCTAssertEqual(out.extent.width, 110, accuracy: 0.5)
+        XCTAssertEqual(out.extent.height, 110, accuracy: 0.5)
+    }
+
+    func testCardFrameAddsCaptionSpace() {
+        let img = TestImages.solid(0.5, 0.5, 0.5, width: 100, height: 100)
+        let out = FrameRenderer.apply(.card, to: img, caption: PhotoCaption(title: "Shot on iPhone 11 Apple", device: "iPhone 11", details: "26mm"))
+        XCTAssertGreaterThan(out.extent.height, out.extent.width)
+    }
+
+    func testDateStampKeepsExtent() {
+        let img = TestImages.solid(0.5, 0.5, 0.5, width: 64, height: 64)
+        XCTAssertEqual(FrameRenderer.addDateStamp(to: img, text: "'26  12  13").extent.size, img.extent.size)
+    }
+
+    func testRenderFinalAppliesFrame() {
+        let img = TestImages.solid(0.5, 0.5, 0.5, width: 100, height: 100)
+        var s = EditSettings(); s.frame = .black
+        let out = ImageEditor.renderFinal(img, settings: s, properties: [:])
+        XCTAssertGreaterThan(out.extent.width, 100)
+    }
+
+    func testFadeLiftsBlacks() {
+        let img = TestImages.solid(0.0, 0.0, 0.0)
+        var s = EditSettings(); s.fade = 1
+        XCTAssertGreaterThan(TestImages.average(ImageEditor.render(img, settings: s)).r, 5)
     }
 }

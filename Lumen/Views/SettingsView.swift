@@ -18,6 +18,8 @@ struct SettingsView: View {
                     if settings.photoFormat == .heif && !camera.capabilities.supportsHEIF {
                         Text("HEIF indisponible sur cette caméra : JPEG sera utilisé.").font(.footnote).foregroundStyle(.secondary)
                     }
+                    Toggle("Ouvrir l'éditeur après chaque photo", isOn: $settings.reviewAfterShot)
+                    Toggle("Garder aussi l'original non retouché", isOn: $settings.keepOriginal)
                     Toggle("Classer dans l'album « LUMEN »", isOn: $settings.saveToLumenAlbum)
                     Toggle("Retour haptique", isOn: $settings.hapticsEnabled)
                 }
@@ -29,7 +31,6 @@ struct SettingsView: View {
                 Section("Compatibilité de cet appareil") {
                     let c = camera.capabilities
                     LabeledContent("Modèle", value: DeviceCapabilities.friendlyModelName(c.modelIdentifier))
-                    LabeledContent("Plage de zoom", value: "\(CameraManager.formatZoom(c.zoom.minDisplayZoom))× – \(CameraManager.formatZoom(c.zoom.hardwareMaxDisplayZoom))× (optique max \(CameraManager.formatZoom(c.zoom.maxOpticalDisplayZoom))×)")
                     CapabilityRow(title: "Ultra grand-angle", availability: c.hasUltraWide ? .available : .unavailable(reason: "Absent de cet appareil"))
                     CapabilityRow(title: "Téléobjectif", availability: c.hasTelephoto ? .available : .unavailable(reason: "Absent : le zoom 2× est numérique"))
                     CapabilityRow(title: "Flash / torche", availability: c.hasFlash ? .available : .unavailable(reason: "Indisponible sur cette caméra"))
@@ -46,7 +47,7 @@ struct SettingsView: View {
                 Section("À propos") {
                     Text("LUMEN fonctionne entièrement sur l'appareil : aucun compte, aucune publicité, aucune transmission de photos.")
                         .font(.footnote).foregroundStyle(.secondary)
-                    Text("Portrait : flou d'arrière-plan logiciel (segmentation des personnes). Nuit : qualité maximale et amplification en basse lumière fournies par iOS. LUMEN FRAME : détection et suivi locaux via Vision ; le zoom numérique recadre sans améliorer la résolution optique.")
+                    Text("Portrait : flou d'arrière-plan logiciel (segmentation des personnes). Nuit : qualité maximale et amplification en basse lumière fournies par iOS.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }

@@ -44,3 +44,8 @@ Dans `project.yml`, change `PRODUCT_BUNDLE_IDENTIFIER` (ex. `com.tonprenom.lumen
 ## 5. Recommencer après une correction
 
 À chaque modification de fichier sur GitHub, une nouvelle compilation démarre : retélécharge l'IPA et réinstalle-le.
+
+## Et sans Sideloadly, directement depuis Safari ?
+
+Voir **docs/INSTALLATION-SAFARI.md** : explication des options réelles (TestFlight, AltStore, etc.) et pourquoi
+un téléchargement « façon site de serveur privé » n'est pas une installation propre.

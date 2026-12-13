@@ -2,6 +2,12 @@ import AVFoundation
 import Combine
 import SwiftUI
 
+struct PendingPhoto: Identifiable {
+    let id = UUID()
+    let data: Data
+    let isHEIF: Bool
+}
+
 struct FocusIndicator: Equatable, Identifiable {
     let id = UUID()
     let point: CGPoint
@@ -39,11 +45,14 @@ final class CameraManager: NSObject, ObservableObject {
     private(set) lazy var captureService = PhotoCaptureService(output: photoOutput, queue: sessionQueue)
     let live = LiveAnalysis()
     let level = LevelMonitor()
+    let framing = FramingGuide()
+    private let tracker = FramingTracker()
     private let analyzer: FrameAnalyzer
-    private let frameEngine = LumenFrameEngine()
-    private let frameSeedLock = NSLock()
-    private var cachedTrackSeedRect: CGRect?
-    private var preLockZoomDisplay: CGFloat?
+    // Accès réservé à `analysisQueue`
+    private var latestBuffer: CVPixelBuffer?
+    private var lastTrackedPublish: CFTimeInterval = 0
+    private var lostFrames = 0
+    private var zoomBeforeFraming: CGFloat?
 
     weak var settings: AppSettings?
     private var settingsCancellable: AnyCancellable?
@@ -51,19 +60,17 @@ final class CameraManager: NSObject, ObservableObject {
     // MARK: État publié
     @Published var authorization: Authorization = .unknown
     @Published var isRunning = false
-    @Published var isInterrupted = false
     @Published var mode: CameraMode = .photo
     @Published var position: AVCaptureDevice.Position = .back
     @Published var capabilities = DeviceCapabilities()
     @Published var lenses: [LensOption] = []
     @Published var zoomDisplay: CGFloat = 1
     @Published var isDigitalZoom = false
-    @Published var frameState = LumenFrameState()
     @Published var flash: FlashOption = .off
     @Published var torchOn = false
     @Published var timerSeconds = 0
     @Published var countdown: Int?
-    @Published var aspect: CaptureAspect = .r43
+    @Published var aspect: CaptureAspect = .r34
     @Published var isCapturing = false
     @Published var isRecording = false
     @Published var recordingSeconds = 0
@@ -73,6 +80,8 @@ final class CameraManager: NSObject, ObservableObject {
     @Published var shutterFlashToken = UUID()
     @Published var alert: AppAlert?
     @Published var toast: String?
+    /// Photo prise, en attente de validation dans l'éditeur (Enregistrer / Supprimer).
+    @Published var pendingReview: PendingPhoto?
 
     // Réglages manuels
     @Published var evBias: Double = 0
@@ -104,28 +113,11 @@ final class CameraManager: NSObject, ObservableObject {
             guard let level = self?.level else { return nil }
             return (level.isFlat ? nil : level.rollDegrees, level.pitchDegrees)
         }
-        analyzer.trackSeedProvider = { [weak self] in
-            guard let self else { return nil }
-            self.frameSeedLock.lock()
-            defer { self.frameSeedLock.unlock() }
-            return self.cachedTrackSeedRect
-        }
-        analyzer.subjectObserver = { [weak self] observation in
-            DispatchQueue.main.async {
-                self?.handleSubjectObservation(observation)
-            }
-        }
         NotificationCenter.default.addObserver(forName: AVCaptureDevice.subjectAreaDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
             self?.subjectAreaChanged()
         }
         NotificationCenter.default.addObserver(forName: AVCaptureSession.runtimeErrorNotification, object: session, queue: .main) { [weak self] note in
             self?.handleRuntimeError(note)
-        }
-        NotificationCenter.default.addObserver(forName: AVCaptureSession.wasInterruptedNotification, object: session, queue: .main) { [weak self] _ in
-            self?.handleSessionInterrupted()
-        }
-        NotificationCenter.default.addObserver(forName: AVCaptureSession.interruptionEndedNotification, object: session, queue: .main) { [weak self] _ in
-            self?.handleSessionInterruptionEnded()
         }
     }
 
@@ -141,15 +133,8 @@ final class CameraManager: NSObject, ObservableObject {
     }
 
     private func syncAnalysis() {
-        let s = settings
-        let needSmartFrame = (frameState.mode == .auto && !frameState.isLocked) || frameState.mode == .track
-        analyzer.options = AnalysisOptions(
-            histogram: s?.showHistogram ?? false,
-            peaking: s?.showPeaking ?? false,
-            zebra: s?.showZebra ?? false,
-            ai: s?.aiAssistantEnabled ?? true,
-            smartFrame: needSmartFrame
-        )
+        guard let s = settings else { return }
+        analyzer.options = AnalysisOptions(histogram: s.showHistogram, peaking: s.showPeaking, zebra: s.showZebra, ai: s.aiAssistantEnabled)
     }
 
     // MARK: Démarrage / arrêt
@@ -193,16 +178,6 @@ final class CameraManager: NSObject, ObservableObject {
         } else {
             report(LumenError.configuration(error.localizedDescription))
         }
-    }
-
-    private func handleSessionInterrupted() {
-        isInterrupted = true
-        frameEngine.pauseForInterruption()
-    }
-
-    private func handleSessionInterruptionEnded() {
-        isInterrupted = false
-        frameEngine.resumeFromInterruption(timestamp: CACurrentMediaTime())
     }
 
     // MARK: Configuration de la session
@@ -297,14 +272,6 @@ final class CameraManager: NSObject, ObservableObject {
             self.lenses = lensInfo.options
             self.zoomDisplay = 1
             self.isDigitalZoom = false
-            self.frameEngine.zoomCapabilities = caps.zoom
-            self.frameEngine.isMirrored = (device.position == .front)
-            self.frameEngine.currentDisplayZoom = 1
-            if self.frameState.isLocked {
-                self.frameState = self.frameEngine.unlockFrame()
-            }
-            self.syncTrackSeedCache()
-            self.analyzer.resetObjectTracker()
             self.resetManualState()
             self.rotationCoordinator = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: self.previewLayer)
             if let c = self.previewLayer.connection, c.isVideoRotationAngleSupported(90) {
@@ -371,7 +338,7 @@ final class CameraManager: NSObject, ObservableObject {
             let factor = min(max(display * self.zoomBase, d.minAvailableVideoZoomFactor), maxFactor)
             try? d.configure { dev in
                 if animated {
-                    dev.ramp(toVideoZoomFactor: factor, withRate: 5.5)
+                    dev.ramp(toVideoZoomFactor: factor, withRate: 8)
                 } else {
                     dev.videoZoomFactor = factor
                 }
@@ -381,17 +348,12 @@ final class CameraManager: NSObject, ObservableObject {
             DispatchQueue.main.async {
                 self.zoomDisplay = shown
                 self.isDigitalZoom = digital
-                self.frameEngine.currentDisplayZoom = shown
             }
         }
     }
 
     func selectLens(_ lens: LensOption) {
         Haptics.select()
-        if frameState.isLocked {
-            frameState = frameEngine.unlockFrame()
-            syncAnalysis()
-        }
         setZoom(display: lens.factor / max(zoomBase, 0.001), animated: true)
     }
 
@@ -400,13 +362,7 @@ final class CameraManager: NSObject, ObservableObject {
         lens.factor / max(zoomBase, 0.001)
     }
 
-    func beginPinch() {
-        pinchStart = zoomDisplay
-        if frameState.isLocked {
-            frameState = frameEngine.unlockFrame()
-            syncAnalysis()
-        }
-    }
+    func beginPinch() { pinchStart = zoomDisplay }
     func updatePinch(scale: CGFloat) { setZoom(display: pinchStart * scale) }
 
     // MARK: Modes
@@ -530,123 +486,14 @@ final class CameraManager: NSObject, ObservableObject {
     }
 
     func cycleAspect() {
+        setAspect(aspect.next)
+    }
+
+    func setAspect(_ new: CaptureAspect) {
+        guard new != aspect else { return }
         Haptics.tap()
-        aspect = aspect.next
-        frameState = frameEngine.refreshAspect(aspect, viewSize: frameEngine.viewSize)
-    }
-
-    // MARK: LUMEN FRAME
-
-    func toggleLumenFrame() {
-        if frameState.mode.isActive {
-            disableLumenFrame()
-        } else {
-            setLumenFrameMode(.auto)
-        }
-    }
-
-    func setLumenFrameMode(_ newMode: LumenFrameMode) {
-        Haptics.select()
-        if newMode == .off {
-            disableLumenFrame()
-            return
-        }
-        frameEngine.aspect = aspect
-        frameEngine.currentDisplayZoom = zoomDisplay
-        frameEngine.zoomCapabilities = capabilities.zoom
-        frameState = frameEngine.setMode(newMode, timestamp: CACurrentMediaTime())
-        analyzer.resetObjectTracker()
-        syncTrackSeedCache()
-        syncAnalysis()
-    }
-
-    func disableLumenFrame() {
-        Haptics.tap()
-        preLockZoomDisplay = nil
-        frameState = frameEngine.disableImmediately()
-        analyzer.resetObjectTracker()
-        syncTrackSeedCache()
-        syncAnalysis()
-    }
-
-    /// Verrouille le cadre actuel et déclenche l'Auto Zoom (utilisé par LOCK et au relâchement du redimensionnement).
-    func lockLumenFrame() {
-        guard frameState.mode.isActive, !frameState.isLocked else { return }
-        Haptics.shutter()
-        preLockZoomDisplay = zoomDisplay
-        let result = frameEngine.lockCurrentFrame(timestamp: CACurrentMediaTime())
-        frameState = result.state
-        syncTrackSeedCache()
-        syncAnalysis()
-        if let cmd = result.zoomCommand {
-            setZoom(display: cmd.targetDisplayZoom, animated: cmd.animated)
-            if cmd.wasClamped {
-                toast("Zoom limité aux capacités de l'appareil (\(Self.formatZoom(cmd.targetDisplayZoom))×).")
-            }
-        }
-    }
-
-    /// Réinitialise le zoom vers la valeur avant verrouillage et déverrouille le cadre.
-    func resetLumenFrameZoom() {
-        guard frameState.mode.isActive else { return }
-        Haptics.tap()
-        let restoreZoom = preLockZoomDisplay
-        preLockZoomDisplay = nil
-        frameState = frameEngine.unlockFrame()
-        syncTrackSeedCache()
-        syncAnalysis()
-        if let restoreZoom {
-            setZoom(display: restoreZoom, animated: true)
-        }
-    }
-
-    func toggleLumenFrameLock() {
-        guard frameState.mode.isActive else { return }
-        if frameState.isLocked {
-            Haptics.tap()
-            frameState = frameEngine.unlockFrame()
-            syncTrackSeedCache()
-            syncAnalysis()
-        } else {
-            lockLumenFrame()
-        }
-    }
-
-    func updateSmartFrameRect(_ normalizedViewRect: CGRect) {
-        guard frameState.mode.isActive else { return }
-        frameState = frameEngine.setManualViewfinderRect(normalizedViewRect, timestamp: CACurrentMediaTime())
-        if frameState.mode == .track {
-            analyzer.resetObjectTracker()
-        }
-        syncTrackSeedCache()
-    }
-
-    func updateViewfinderSize(_ size: CGSize) {
-        guard size.width > 0, size.height > 0 else { return }
-        if frameEngine.viewSize != size || frameEngine.aspect != aspect {
-            frameState = frameEngine.refreshAspect(aspect, viewSize: size)
-        }
-    }
-
-    private func handleSubjectObservation(_ observation: SubjectFrameObservation) {
-        guard frameState.mode == .auto || frameState.mode == .track else { return }
-        let result = frameEngine.processFrame(
-            candidates: observation.candidates,
-            imageSize: observation.imageSize,
-            timestamp: observation.timestamp
-        )
-        frameState = result.state
-        syncTrackSeedCache()
-        if let cmd = result.zoomCommand {
-            setZoom(display: cmd.targetDisplayZoom, animated: cmd.animated)
-        }
-    }
-
-    private func syncTrackSeedCache() {
-        let seed = frameEngine.activeTrackingSeedImageRect
-        frameSeedLock.lock()
-        cachedTrackSeedRect = seed
-        frameSeedLock.unlock()
+        if framing.phase != .idle { resetFraming() }
+        aspect = new
     }
 
     // MARK: Mise au point et exposition
@@ -799,6 +646,122 @@ final class CameraManager: NSObject, ObservableObject {
         perform { [weak self] in try self?.whiteBalance.setManual(temperature: t, tint: tint) }
     }
 
+    // MARK: Cadrage guidé (scan, cadre dessiné, suivi)
+
+    private var maxDisplayZoom: Double {
+        let maxFactor = Double(activeDevice?.maxAvailableVideoZoomFactor ?? 10)
+        return min(10, maxFactor / Double(max(zoomBase, 0.001)))
+    }
+
+    private var currentBufferAspect: CGFloat = 0.75
+
+    /// Bouton ✦ : trouve automatiquement un bon cadre. Si un cadre existe déjà, l'annule.
+    func scanScene() {
+        guard authorization == .granted else { return }
+        if framing.phase != .idle { resetFraming(); return }
+        Haptics.tap()
+        framing.setScanning(true)
+        let viewAspect = aspect.portraitRatio
+        analysisQueue.async { [weak self] in
+            guard let self else { return }
+            var subject: CGRect?
+            var bufferAspect: CGFloat = 0.75
+            if let buffer = self.latestBuffer {
+                bufferAspect = CGFloat(CVPixelBufferGetWidth(buffer)) / CGFloat(max(1, CVPixelBufferGetHeight(buffer)))
+                subject = AIPhotoAssistant.detectSubject(pixelBuffer: buffer)
+            }
+            DispatchQueue.main.async {
+                self.framing.setScanning(false)
+                guard let subject else {
+                    self.toast("Aucun sujet clair trouvé. Dessine ton cadre avec le doigt.")
+                    return
+                }
+                let visible = ViewGeometry.visibleRect(bufferAspect: bufferAspect, viewAspect: viewAspect)
+                let inView = ViewGeometry.bufferToView(subject, visible: visible)
+                    .intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+                guard !inView.isNull, inView.width > 0.02, inView.height > 0.02 else {
+                    self.toast("Aucun sujet clair trouvé. Dessine ton cadre avec le doigt.")
+                    return
+                }
+                self.currentBufferAspect = bufferAspect
+                self.startTracking(viewRect: CompositionPlanner.frame(forSubject: inView))
+            }
+        }
+    }
+
+    /// Geste de dessin du cadre sur le viseur.
+    func framingDrag(start: CGPoint, current: CGPoint, size: CGSize, ended: Bool) {
+        guard size.width > 0, size.height > 0 else { return }
+        let dx = current.x - start.x
+        let dy = current.y - start.y
+        let w = min(0.95, max(abs(dx) / size.width, abs(dy) / size.height))
+        let sx = start.x / size.width
+        let sy = start.y / size.height
+        var x = dx >= 0 ? sx : sx - w
+        var y = dy >= 0 ? sy : sy - w
+        x = min(max(0, x), 1 - w)
+        y = min(max(0, y), 1 - w)
+        let rect = CGRect(x: x, y: y, width: w, height: w)
+        if ended {
+            if w < 0.1 { resetFraming() } else { startTracking(viewRect: rect) }
+        } else {
+            tracker.stop()
+            framing.sizing(rect)
+        }
+    }
+
+    private func startTracking(viewRect: CGRect) {
+        let visible = ViewGeometry.visibleRect(bufferAspect: currentBufferAspect, viewAspect: aspect.portraitRatio)
+        tracker.start(rect: ViewGeometry.viewToBuffer(viewRect, visible: visible))
+        lostFrames = 0
+        framing.lock(viewRect)
+        Haptics.select()
+
+        let advice = FramingMath.advice(target: viewRect, zoom: Double(zoomDisplay), maxZoom: maxDisplayZoom)
+        framing.update(viewRect, advice: advice)
+        if advice.safeMultiplier > 1.05 {
+            if zoomBeforeFraming == nil { zoomBeforeFraming = zoomDisplay }
+            let newZoom = min(maxDisplayZoom, Double(zoomDisplay) * advice.safeMultiplier)
+            setZoom(display: CGFloat(newZoom), animated: true)
+        }
+    }
+
+    func resetFraming() {
+        tracker.stop()
+        framing.reset()
+        if let z = zoomBeforeFraming {
+            zoomBeforeFraming = nil
+            setZoom(display: z, animated: true)
+        }
+        Haptics.tap()
+    }
+
+    private func trackFrame(_ buffer: CVPixelBuffer) {
+        guard let result = tracker.track(buffer) else { return }
+        let now = CACurrentMediaTime()
+        guard now - lastTrackedPublish > 0.07 else { return }
+        lastTrackedPublish = now
+        let bufferAspect = CGFloat(CVPixelBufferGetWidth(buffer)) / CGFloat(max(1, CVPixelBufferGetHeight(buffer)))
+        DispatchQueue.main.async { [weak self] in
+            self?.applyTracked(rect: result.rect, bufferAspect: bufferAspect, confidence: result.confidence)
+        }
+    }
+
+    private func applyTracked(rect: CGRect, bufferAspect: CGFloat, confidence: Float) {
+        guard framing.phase == .locked else { return }
+        currentBufferAspect = bufferAspect
+        if confidence < 0.25 {
+            lostFrames += 1
+            if lostFrames > 8 { framing.lost() }
+            return
+        }
+        lostFrames = 0
+        let visible = ViewGeometry.visibleRect(bufferAspect: bufferAspect, viewAspect: aspect.portraitRatio)
+        let inView = ViewGeometry.bufferToView(rect, visible: visible)
+        let advice = FramingMath.advice(target: inView, zoom: Double(zoomDisplay), maxZoom: maxDisplayZoom)
+        framing.update(inView, advice: advice)
+    }
+
     // MARK: Déclencheur
 
     func shutterPressed() {
@@ -846,10 +809,14 @@ final class CameraManager: NSObject, ObservableObject {
                 try PhotoPostProcessor.process(captured, aspect: aspectSnapshot, portrait: isPortrait)
             }.value
             if isPortrait && !processed.portraitApplied {
-                toast("Aucune personne détectée : photo enregistrée sans flou Portrait.")
+                toast("Aucune personne détectée : photo prise sans flou Portrait.")
             }
-            try await PhotoLibraryManager.shared.save(photoData: processed.data, isHEIF: processed.isHEIF, addToLumenAlbum: toAlbum)
-            Haptics.success()
+            if settings?.reviewAfterShot ?? true {
+                pendingReview = PendingPhoto(data: processed.data, isHEIF: processed.isHEIF)
+            } else {
+                try await PhotoLibraryManager.shared.save(photoData: processed.data, isHEIF: processed.isHEIF, addToLumenAlbum: toAlbum)
+                Haptics.success()
+            }
         } catch {
             Haptics.warning()
             alert = AppAlert(title: "Prise de vue", message: error.localizedDescription)
@@ -919,6 +886,8 @@ final class CameraManager: NSObject, ObservableObject {
 extension CameraManager: AVCaptureVideoDataOutputSampleBufferDelegate {
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         guard let buffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        latestBuffer = buffer
+        if tracker.isTracking { trackFrame(buffer) }
         analyzer.process(buffer)
     }
 }

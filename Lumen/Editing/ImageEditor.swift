@@ -21,10 +21,37 @@ enum ImageEditor {
         if let id = s.filterID, let look = FilterEngine.look(withID: id) {
             img = FilterEngine.apply(look, to: img, intensity: s.filterIntensity)
         }
+        if s.fade > 0 {
+            let pts = FilterEngine.curvePoints(contrast: 0, fade: s.fade * 0.12, highlightRoll: s.fade * 0.03)
+            img = img.applyingFilter("CIToneCurve", parameters: [
+                "inputPoint0": CIVector(cgPoint: pts[0]), "inputPoint1": CIVector(cgPoint: pts[1]),
+                "inputPoint2": CIVector(cgPoint: pts[2]), "inputPoint3": CIVector(cgPoint: pts[3]),
+                "inputPoint4": CIVector(cgPoint: pts[4])
+            ])
+        }
+        if s.halo > 0 {
+            let e = img.extent
+            img = img.applyingFilter("CIBloom", parameters: [
+                "inputRadius": max(e.width, e.height) * 0.012,
+                "inputIntensity": s.halo
+            ]).cropped(to: e)
+        }
         if s.grain > 0 { img = addGrain(to: img, amount: s.grain) }
         if s.vignette > 0 { img = addVignette(to: img, amount: s.vignette) }
 
         img = applyGeometry(img, s)
+        return img
+    }
+
+    /// Rendu complet : retouche, tampon dateur puis bordure. `properties` = métadonnées EXIF de la photo d'origine.
+    static func renderFinal(_ source: CIImage, settings s: EditSettings, properties: [String: Any]) -> CIImage {
+        var img = render(source, settings: s)
+        if s.dateStamp {
+            img = FrameRenderer.addDateStamp(to: img, text: DateStamp.text(from: properties))
+        }
+        if s.frame != .none {
+            img = FrameRenderer.apply(s.frame, to: img, caption: PhotoCaption.from(properties: properties))
+        }
         return img
     }
 

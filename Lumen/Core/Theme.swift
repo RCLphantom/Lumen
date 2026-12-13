@@ -5,7 +5,9 @@ enum Theme {
     static let background = Color.black
     static let surface = Color(white: 0.09)
     static let surfaceHigh = Color(white: 0.15)
-    static let accent = Color(red: 1.0, green: 0.82, blue: 0.35)
+    static let accent = Color(red: 1.0, green: 0.84, blue: 0.04)
+    static let buttonFill = Color(white: 1.0, opacity: 0.12)
+    static let ok = Color(red: 0.30, green: 0.85, blue: 0.39)
     static let textPrimary = Color.white
     static let textSecondary = Color(white: 0.62)
     static let danger = Color(red: 1.0, green: 0.33, blue: 0.30)

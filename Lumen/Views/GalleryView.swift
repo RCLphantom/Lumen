@@ -245,7 +245,7 @@ struct PhotoViewer: View {
         .sheet(item: $shareItem) { ShareSheet(items: [$0.url]) }
         .sheet(item: $infoAsset) { box in InfoSheet(asset: box.asset).environmentObject(library).presentationDetents([.medium]) }
         .fullScreenCover(item: $editAsset) { box in
-            EditorView(asset: box.asset).environmentObject(library)
+            EditorView(source: .asset(box.asset)).environmentObject(library)
         }
         .alert("Erreur", isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
             Button("OK", role: .cancel) {}

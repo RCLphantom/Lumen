@@ -23,6 +23,18 @@ enum CropAspect: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+/// Bordures proposées à l'enregistrement.
+enum FrameStyle: String, Codable, CaseIterable, Identifiable {
+    case none = "Simple"
+    case white = "Blanc"
+    case paper = "Papier"
+    case black = "Noir"
+    case negative = "Négatif"
+    case card = "Fiche"
+
+    var id: String { rawValue }
+}
+
 /// Paramètres d'une retouche. L'original n'est jamais modifié : on ré-applique ces valeurs.
 struct EditSettings: Codable, Equatable {
     var exposure: Double = 0       // -2 ... 2 EV
@@ -38,6 +50,10 @@ struct EditSettings: Codable, Equatable {
     var clarity: Double = 0        // 0 ... 1
     var grain: Double = 0          // 0 ... 1
     var vignette: Double = 0       // 0 ... 1
+    var halo: Double = 0           // 0 ... 1 (lueur autour des hautes lumières)
+    var fade: Double = 0           // 0 ... 1 (noirs relevés, rendu délavé)
+    var frame: FrameStyle = .none
+    var dateStamp: Bool = false
 
     var filterID: String? = nil
     var filterIntensity: Double = 1
